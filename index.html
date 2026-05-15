@@ -1,0 +1,358 @@
+﻿<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tactical Tag - Pro Edition</title>
+    <!-- Three.js 라이브러리를 가장 먼저 로드합니다 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #0f172a; font-family: 'Inter', sans-serif; }
+        #hud { position: absolute; inset: 0; pointer-events: none; z-index: 30; color: white; padding: 2rem; display: flex; flex-direction: column; justify-content: space-between; }
+        #scope-overlay { position: absolute; inset: 0; background: radial-gradient(circle, transparent 20%, rgba(0,0,0,0.9) 75%); display: none; align-items: center; justify-content: center; z-index: 40; }
+        .scope-lens { width: 80vh; height: 80vh; border: 15px solid #111; border-radius: 50%; position: relative; overflow: hidden; box-shadow: inset 0 0 100px #000; }
+        .crosshair-h { width: 100%; height: 2px; background: rgba(0,0,0,0.8); position: absolute; top: 50%; }
+        .crosshair-v { width: 2px; height: 100%; background: rgba(0,0,0,0.8); position: absolute; left: 50%; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 20px; height: 20px; border: 2px solid #00ff00; border-radius: 50%; transform: translate(-50%, -50%); z-index: 10; }
+        .damage-flash { position: absolute; inset: 0; background: rgba(59, 130, 246, 0.2); display: none; z-index: 50; }
+    </style>
+</head>
+<body>
+    <div id="start-overlay" class="absolute inset-0 z-[100] bg-slate-950 flex flex-col items-center justify-center text-white">
+        <h1 class="text-7xl font-black mb-4 text-blue-500 italic uppercase">Tactical Tag</h1>
+        <p class="text-slate-400 tracking-[0.5em] mb-12">ELITE TRAINING SIMULATION</p>
+        <button id="btn-start" class="bg-blue-600 hover:bg-blue-500 px-16 py-5 rounded-full text-2xl font-bold transition-all transform hover:scale-105 active:scale-95 shadow-2xl">시뮬레이션 가동</button>
+        <div class="mt-16 grid grid-cols-4 gap-8 text-[10px] text-slate-500 uppercase tracking-widest">
+            <div class="text-center"><b class="text-blue-400 block mb-1">이동</b>WASD</div>
+            <div class="text-center"><b class="text-blue-400 block mb-1">조준</b>L-SHIFT</div>
+            <div class="text-center"><b class="text-blue-400 block mb-1">태그</b>L-CLICK</div>
+            <div class="text-center"><b class="text-blue-400 block mb-1">교체</b>R</div>
+        </div>
+    </div>
+
+    <div id="scope-overlay"><div class="scope-lens"><div class="crosshair-h"></div><div class="crosshair-v"></div></div></div>
+    <div id="crosshair"></div>
+    <div id="damage-flash" class="damage-flash"></div>
+
+    <div id="hud">
+        <div class="flex justify-between items-start">
+            <div class="bg-black/60 p-6 rounded-2xl border-l-4 border-blue-500 backdrop-blur-md">
+                <div class="text-[10px] font-bold text-blue-400 uppercase tracking-widest mb-2">Energy Integrity</div>
+                <div class="w-64 h-3 bg-slate-800 rounded-full overflow-hidden"><div id="hp-bar" class="h-full bg-blue-500 transition-all" style="width: 100%"></div></div>
+            </div>
+            <div class="bg-black/60 p-6 rounded-2xl text-right border-r-4 border-yellow-500 backdrop-blur-md">
+                <div id="score" class="text-5xl font-black">0</div>
+                <div class="text-[10px] font-bold text-yellow-500 uppercase">Tags Confirmed</div>
+            </div>
+        </div>
+        <div class="flex justify-end p-4">
+            <div class="bg-black/60 p-6 rounded-2xl text-right border-b-4 border-blue-500 backdrop-blur-md">
+                <div id="weapon-status" class="text-xs font-bold text-blue-400 uppercase mb-1">Device Ready</div>
+                <div id="ammo-display" class="text-4xl font-black italic">5 / 5</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * Tactical Tag Pro - Core Game Logic
+         * 통합 스크립트로 작성하여 ReferenceError 해결
+         */
+
+        const CONFIG = {
+            player: { moveSpeed: 0.55, fov: 75, zoomFov: 15, height: 1.6 },
+            ai: { moveSpeed: 0.22, shootDelay: 2000, spawnRange: 60 },
+            physics: { bulletSpeed: 5.0, mapLimit: 80 }
+        };
+
+        const State = {
+            active: false,
+            hp: 100,
+            ammo: 5,
+            score: 0,
+            isZoomed: false,
+            isAction: false,
+            keys: {},
+            yaw: 0,
+            pitch: 0
+        };
+
+        // THREE가 정의되었는지 확인 후 초기화
+        let scene, camera, renderer, sun, obstacles = [], clock, ai;
+
+        function initGame() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0f172a);
+            scene.fog = new THREE.Fog(0x0f172a, 40, 150);
+
+            camera = new THREE.PerspectiveCamera(CONFIG.player.fov, window.innerWidth / window.innerHeight, 0.1, 1000);
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+            scene.add(hemi);
+            sun = new THREE.DirectionalLight(0xffffff, 1.2);
+            sun.position.set(50, 100, 50);
+            sun.castShadow = true;
+            scene.add(sun);
+
+            const floor = new THREE.Mesh(
+                new THREE.PlaneGeometry(500, 500),
+                new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 })
+            );
+            floor.rotation.x = -Math.PI / 2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            createBlock(0, 0, 20, 8, 4);
+            createBlock(-30, 25, 12, 6, 12);
+            createBlock(30, 25, 12, 6, 12);
+            createBlock(-40, -10, 4, 10, 30);
+            createBlock(40, -10, 4, 10, 30);
+
+            ai = new EliteAI();
+            clock = new THREE.Clock();
+            animate();
+        }
+
+        function createBlock(x, z, w, h, d, color = 0x334155) {
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color }));
+            mesh.position.set(x, h/2, z);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            scene.add(mesh);
+            obstacles.push(mesh);
+        }
+
+        class EliteAI {
+            constructor() {
+                this.group = new THREE.Group();
+                const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1e40af });
+                const armorMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6 });
+                
+                const body = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.2, 0.5), bodyMat);
+                body.position.y = 1.1;
+                this.group.add(body);
+                
+                const headGroup = new THREE.Group();
+                const head = new THREE.Mesh(new THREE.SphereGeometry(0.35), new THREE.MeshStandardMaterial({color: 0xffccaa}));
+                head.position.y = 1.9;
+                const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.5), armorMat);
+                helmet.position.y = 2.1;
+                headGroup.add(head);
+                headGroup.add(helmet);
+                headGroup.userData.isHead = true;
+                this.group.add(headGroup);
+
+                this.group.castShadow = true;
+                this.hp = 100;
+                this.isDead = false;
+                this.lastShot = 0;
+                this.aiMode = 'STALK';
+                this.modeTimer = 0;
+                
+                scene.add(this.group);
+                this.spawn();
+            }
+
+            spawn() {
+                this.hp = 100;
+                this.isDead = false;
+                this.group.visible = true;
+                this.group.position.set((Math.random()-0.5)*70, 0, -40 - Math.random()*20);
+            }
+
+            update(delta, playerPos) {
+                if (this.isDead || !State.active) return;
+                this.modeTimer -= delta;
+                const dist = this.group.position.distanceTo(playerPos);
+
+                if (this.modeTimer <= 0) {
+                    if (dist < 20) this.aiMode = 'HIDE';
+                    else if (dist > 50) this.aiMode = 'RUSH';
+                    else this.aiMode = 'STALK';
+                    this.modeTimer = 2 + Math.random() * 3;
+                }
+
+                let moveDir = new THREE.Vector3();
+                if (this.aiMode === 'RUSH') moveDir.subVectors(playerPos, this.group.position).normalize();
+                else if (this.aiMode === 'HIDE') moveDir.subVectors(this.group.position, playerPos).normalize();
+                else moveDir.set(Math.sin(Date.now()*0.001), 0, Math.cos(Date.now()*0.001)).normalize();
+
+                this.group.position.add(moveDir.multiplyScalar(CONFIG.ai.moveSpeed));
+                this.group.lookAt(playerPos.x, 0, playerPos.z);
+
+                if (Date.now() - this.lastShot > CONFIG.ai.shootDelay) {
+                    this.attemptTag(playerPos);
+                }
+            }
+
+            attemptTag(playerPos) {
+                this.lastShot = Date.now();
+                const start = this.group.position.clone().add(new THREE.Vector3(0, 1.8, 0));
+                const dir = new THREE.Vector3().subVectors(playerPos, start).normalize();
+                const ray = new THREE.Raycaster(start, dir);
+                const hits = ray.intersectObjects(obstacles);
+                if (hits.length === 0 || hits[0].distance > start.distanceTo(playerPos)) {
+                    createTracer(start, dir, true);
+                    if (Math.random() > 0.75) takeDamage(15);
+                }
+            }
+
+            die() {
+                this.isDead = true;
+                this.group.visible = false;
+                State.score++;
+                updateHUD();
+                setTimeout(() => { if(State.active) this.spawn(); }, 3000);
+            }
+        }
+
+        const tracers = [];
+        function createTracer(start, dir, isEnemy = false) {
+            const mesh = new THREE.Mesh(
+                new THREE.BoxGeometry(0.06, 0.06, 2.5),
+                new THREE.MeshBasicMaterial({ color: isEnemy ? 0x60a5fa : 0x4ade80 })
+            );
+            mesh.position.copy(start);
+            mesh.lookAt(start.clone().add(dir));
+            tracers.push({ mesh, dir: dir.clone().multiplyScalar(CONFIG.physics.bulletSpeed), life: 60 });
+            scene.add(mesh);
+        }
+
+        function updateHUD() {
+            document.getElementById('hp-bar').style.width = State.hp + '%';
+            document.getElementById('score').innerText = State.score;
+            document.getElementById('ammo-display').innerText = `${State.ammo} / 5`;
+        }
+
+        function takeDamage(amt) {
+            State.hp -= amt;
+            const flash = document.getElementById('damage-flash');
+            flash.style.display = 'block';
+            setTimeout(() => flash.style.display = 'none', 100);
+            updateHUD();
+            if (State.hp <= 0) {
+                State.active = false;
+                document.exitPointerLock();
+                document.getElementById('start-overlay').style.display = 'flex';
+                document.querySelector('h1').innerText = "RETRY";
+            }
+        }
+
+        function shoot() {
+            if (State.isAction || State.ammo <= 0 || !State.active) return;
+            State.ammo--;
+            State.isAction = true;
+            document.getElementById('weapon-status').innerText = "CHARGING...";
+            updateHUD();
+
+            const dir = new THREE.Vector3();
+            camera.getWorldDirection(dir);
+            const start = camera.position.clone().add(dir.clone().multiplyScalar(0.5));
+            createTracer(start, dir);
+
+            const ray = new THREE.Raycaster(camera.position, dir);
+            const aiHits = ray.intersectObjects(ai.group.children, true);
+            const obsHits = ray.intersectObjects(obstacles);
+            
+            let obsDist = obsHits.length > 0 ? obsHits[0].distance : 999;
+            if (aiHits.length > 0 && aiHits[0].distance < obsDist) {
+                let isHead = false;
+                let obj = aiHits[0].object;
+                while(obj) { if(obj.userData.isHead) isHead = true; obj = obj.parent; }
+                ai.hp -= isHead ? 100 : 40;
+                if (ai.hp <= 0) ai.die();
+            }
+
+            setTimeout(() => {
+                State.isAction = false;
+                document.getElementById('weapon-status').innerText = "READY";
+            }, 1000);
+        }
+
+        window.addEventListener('keydown', e => {
+            State.keys[e.code] = true;
+            if (e.code === 'KeyR' && !State.isAction) {
+                State.isAction = true;
+                document.getElementById('weapon-status').innerText = "CALIBRATING...";
+                setTimeout(() => { State.ammo = 5; State.isAction = false; document.getElementById('weapon-status').innerText = "READY"; updateHUD(); }, 1800);
+            }
+            if (e.code === 'ShiftLeft') toggleZoom(true);
+        });
+
+        window.addEventListener('keyup', e => {
+            State.keys[e.code] = false;
+            if (e.code === 'ShiftLeft') toggleZoom(false);
+        });
+
+        window.addEventListener('mousedown', e => { 
+            if (e.button === 0 && document.pointerLockElement) shoot(); 
+        });
+
+        function toggleZoom(val) {
+            State.isZoomed = val;
+            camera.fov = val ? CONFIG.player.zoomFov : CONFIG.player.fov;
+            camera.updateProjectionMatrix();
+            document.getElementById('scope-overlay').style.display = val ? 'flex' : 'none';
+            document.getElementById('crosshair').style.display = val ? 'none' : 'block';
+        }
+
+        window.addEventListener('mousemove', e => {
+            if (document.pointerLockElement) {
+                const sens = State.isZoomed ? 0.0006 : 0.0025;
+                State.yaw -= e.movementX * sens;
+                State.pitch -= e.movementY * sens;
+                State.pitch = Math.max(-1.5, Math.min(1.5, State.pitch));
+            }
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            if (State.active) {
+                const forward = new THREE.Vector3(Math.sin(State.yaw), 0, Math.cos(State.yaw)).multiplyScalar(-1);
+                const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), forward).normalize();
+                const speed = CONFIG.player.moveSpeed * (State.isZoomed ? 0.3 : 1);
+                if (State.keys['KeyW']) camera.position.add(forward.clone().multiplyScalar(speed));
+                if (State.keys['KeyS']) camera.position.sub(forward.clone().multiplyScalar(speed));
+                if (State.keys['KeyA']) camera.position.sub(right.clone().multiplyScalar(speed));
+                if (State.keys['KeyD']) camera.position.add(right.clone().multiplyScalar(speed));
+                camera.position.x = Math.max(-CONFIG.physics.mapLimit, Math.min(CONFIG.physics.mapLimit, camera.position.x));
+                camera.position.z = Math.max(-CONFIG.physics.mapLimit, Math.min(CONFIG.physics.mapLimit, camera.position.z));
+                camera.rotation.set(State.pitch, State.yaw, 0, 'YXZ');
+                ai.update(delta, camera.position);
+            }
+            for (let i = tracers.length - 1; i >= 0; i--) {
+                const t = tracers[i];
+                t.mesh.position.add(t.dir);
+                t.life--;
+                if (t.life <= 0) { scene.remove(t.mesh); tracers.splice(i, 1); }
+            }
+            renderer.render(scene, camera);
+        }
+
+        document.getElementById('btn-start').addEventListener('click', () => {
+            if (!scene) initGame();
+            document.getElementById('start-overlay').style.display = 'none';
+            State.active = true;
+            State.hp = 100;
+            State.score = 0;
+            camera.position.set(0, CONFIG.player.height, 45);
+            updateHUD();
+            renderer.domElement.requestPointerLock();
+        });
+
+        window.addEventListener('resize', () => {
+            if (camera) {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+        });
+    </script>
+</body>
+</html>
